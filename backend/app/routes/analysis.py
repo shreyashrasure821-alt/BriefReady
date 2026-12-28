@@ -9,8 +9,8 @@ from app.services.analyzer import analyze_project_request
 from app.services.validator import validate_source_quotes
 from app.services.semantic_validator import audit_semantic_evidence
 
-from app.services.completeness_validator import (
-    validate_requirement_completeness
+from app.services.coverage_validator import (
+    validate_requirement_coverage
 )
 
 
@@ -118,8 +118,8 @@ def analyze_request(payload: AnalysisRequest):
             promoted_to_unclear
         )
 
-        # LAYER 5: Requirement completeness verification
-        completeness = validate_requirement_completeness(
+        # LAYER 5: Semantic requirement-to-deliverable coverage
+        completeness = validate_requirement_coverage(
             analysis["confirmed_requirements"],
             analysis["deliverables_checklist"]
         )

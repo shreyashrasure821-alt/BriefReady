@@ -37,11 +37,25 @@ class UnmappedRequirement(BaseModel):
     status: str = "unmapped"
 
 
+class RequirementCoverage(BaseModel):
+    requirement: str
+    source_quote: str = ""
+    status: Literal["complete", "partial", "unmapped"]
+    covered_components: list[str] = Field(default_factory=list)
+    missing_components: list[str] = Field(default_factory=list)
+    matched_deliverables: list[str] = Field(default_factory=list)
+    reason: str
+
+
 class CompletenessSummary(BaseModel):
     total_confirmed_requirements: int
     total_deliverables: int
     mapped_requirements: int
+    partially_mapped_requirements: int = 0
     unmapped_requirements: list[UnmappedRequirement] = Field(
+        default_factory=list
+    )
+    coverage_details: list[RequirementCoverage] = Field(
         default_factory=list
     )
 

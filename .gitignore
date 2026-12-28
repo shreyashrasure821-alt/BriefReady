@@ -28,3 +28,14 @@ Thumbs.db
 # Build and temporary files
 *.log
 coverage/
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Backup files
+*.backup
+*.bak
+
+# Python cache and temporary files
+*.py[cod]

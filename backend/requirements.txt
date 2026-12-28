@@ -3,3 +3,11 @@ uvicorn==0.58.0
 groq==1.7.0
 pydantic==2.14.4
 python-dotenv
+
+# Authentication and database
+SQLAlchemy==2.1.10
+pwdlib[argon2]==0.4.2
+PyJWT==2.15.1
+Authlib==1.10.0
+psycopg==3.3.11
+email-validator==2.4.0
