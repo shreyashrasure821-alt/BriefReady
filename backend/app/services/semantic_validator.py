@@ -37,6 +37,12 @@ RULES:
 
 6. Never create additional item indices.
 
+CONTRADICTION CHECK:
+Compare confirmed requirements with one another. Return each pair that
+cannot both be satisfied as written, such as explicitly including and
+explicitly excluding the same capability, or mutually exclusive values for
+the same decision. Do not report mere tension, omission, or unspecified detail.
+
 STRICT DELIVERABLE VERIFICATION RULES:
 
 1. A deliverable must be directly supported by the original client request.
@@ -81,6 +87,13 @@ Return JSON only:
       "item_index": 0,
       "verdict": "supported",
       "reason": "Explanation"
+    }
+  ],
+  "contradictions": [
+    {
+      "first_requirement_index": 0,
+      "second_requirement_index": 1,
+      "reason": "Explanation of the direct conflict"
     }
   ]
 }
@@ -202,5 +215,38 @@ def audit_semantic_evidence(
 
     if received != expected:
         raise ValueError("Incomplete semantic audit.")
+
+    contradictions = result.get("contradictions", [])
+    if not isinstance(contradictions, list):
+        raise ValueError("Invalid contradiction results.")
+    requirement_count = len(analysis.get("confirmed_requirements", []))
+    validated_contradictions = []
+    seen_pairs = set()
+    for contradiction in contradictions:
+        if not isinstance(contradiction, dict):
+            raise ValueError("Invalid contradiction item.")
+        first = contradiction.get("first_requirement_index")
+        second = contradiction.get("second_requirement_index")
+        reason = contradiction.get("reason")
+        if (
+            type(first) is not int
+            or type(second) is not int
+            or first == second
+            or not 0 <= first < requirement_count
+            or not 0 <= second < requirement_count
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
+            raise ValueError("Invalid contradiction reference.")
+        pair = tuple(sorted((first, second)))
+        if pair in seen_pairs:
+            raise ValueError("Duplicate contradiction result.")
+        seen_pairs.add(pair)
+        validated_contradictions.append({
+            "first_requirement": analysis["confirmed_requirements"][first],
+            "second_requirement": analysis["confirmed_requirements"][second],
+            "reason": reason.strip(),
+        })
+    result["validated_contradictions"] = validated_contradictions
 
     return result

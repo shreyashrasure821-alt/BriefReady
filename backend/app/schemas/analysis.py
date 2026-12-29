@@ -1,6 +1,8 @@
 from pydantic import BaseModel, Field
 from typing import Literal
 
+Priority = Literal["critical", "high", "medium", "low"]
+
 
 class AnalysisRequest(BaseModel):
     project_request: str = Field(
@@ -13,7 +15,9 @@ class AnalysisRequest(BaseModel):
 class Requirement(BaseModel):
     description: str
     source_quote: str
-    priority: Literal["high", "medium", "low"]
+    priority: Priority
+    evidence_status: str = "source_quote_verified"
+    validation_explanation: str = ""
 
 
 class UnclearRequirement(BaseModel):
@@ -21,14 +25,16 @@ class UnclearRequirement(BaseModel):
     source_quote: str
     ambiguity: str
     clarification_question: str
-    priority: Literal["high", "medium", "low"]
+    priority: Priority
+    evidence_status: str = "source_quote_verified"
+    validation_explanation: str = ""
 
 
 class MissingInformation(BaseModel):
     topic: str
     reason: str
     clarification_question: str
-    priority: Literal["high", "medium", "low"]
+    priority: Priority
 
 
 class UnmappedRequirement(BaseModel):
@@ -67,6 +73,7 @@ class ValidationSummary(BaseModel):
     unclear_rejected: int
     rejected_items: list[dict] = Field(default_factory=list)
     semantic_rejected: int = 0
+    contradictions: list[dict] = Field(default_factory=list)
 
 
 class AnalysisResponse(BaseModel):

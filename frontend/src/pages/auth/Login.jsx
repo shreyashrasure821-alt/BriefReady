@@ -8,6 +8,7 @@ export default function Login() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [rememberMe, setRememberMe] = useState(false);
   const [error, setError] = useState("");
 
   async function handleSubmit(event) {
@@ -15,7 +16,7 @@ export default function Login() {
     setError("");
 
     try {
-      await login(email, password);
+      await login(email, password, rememberMe);
       navigate("/dashboard", { replace: true });
     } catch (err) {
       setError(err.message || "Login failed.");
@@ -49,6 +50,14 @@ export default function Login() {
               className="w-full rounded-lg border border-white/10 bg-black/30 px-4 py-3 outline-none focus:border-emerald-400"
               placeholder="you@example.com"
             />
+          </div>
+
+          <div className="flex items-center justify-between gap-3 text-sm">
+            <label className="flex items-center gap-2 text-slate-400">
+              <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} className="accent-emerald-400" />
+              Remember me
+            </label>
+            <Link to="/forgot-password" className="text-emerald-400 hover:underline">Forgot password?</Link>
           </div>
 
           <div>

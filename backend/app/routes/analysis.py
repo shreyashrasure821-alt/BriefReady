@@ -1,4 +1,11 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.core.dependencies import get_current_user
+from app.db.models import User
+import logging
+import traceback
+
+logger = logging.getLogger(__name__)
 
 from app.schemas.analysis import (
     AnalysisRequest,
@@ -21,7 +28,7 @@ router = APIRouter(
 
 
 @router.post("/analyze", response_model=AnalysisResponse)
-def analyze_request(payload: AnalysisRequest):
+def analyze_request(payload: AnalysisRequest, _current_user: User = Depends(get_current_user)):
 
     try:
         # LAYER 1: Generate AI analysis
@@ -76,15 +83,23 @@ def analyze_request(payload: AnalysisRequest):
                 verdict = result["verdict"]
 
                 if verdict == "unsupported":
+
+                    if isinstance(item, dict):
+                        item["evidence_status"] = "unsupported"
+                        item["validation_explanation"] = result["reason"]
+
                     rejected_items.append({
                         "item": item,
                         "reason": result["reason"],
                         "rejection_type": "semantic"
                     })
                     continue
-
                 if verdict == "needs_clarification":
-
+                    item["evidence_status"] = "needs_clarification"
+                    item["validation_explanation"] = result["reason"]
+                    if isinstance(item, dict):
+                        item["evidence_status"] = "needs_clarification"
+                        item["validation_explanation"] = result["reason"]
                     if category == "confirmed_requirements":
 
                         promoted_to_unclear.append({
@@ -94,7 +109,9 @@ def analyze_request(payload: AnalysisRequest):
                             "clarification_question": (
                                 "Can you clarify this requirement?"
                             ),
-                            "priority": item["priority"]
+                            "priority": item["priority"],
+                            "evidence_status": "needs_clarification",
+                            "validation_explanation": result["reason"],
                         })
 
                         continue
@@ -134,6 +151,9 @@ def analyze_request(payload: AnalysisRequest):
             for item in rejected_items
             if item.get("rejection_type") == "semantic"
         )
+        analysis["validation"]["contradictions"] = audit.get(
+            "validated_contradictions", []
+        )
 
         return analysis
 
@@ -143,7 +163,13 @@ def analyze_request(payload: AnalysisRequest):
             detail=str(error)
         )
 
-    except Exception:
+    except Exception as error:
+        logger.error(
+            "Analysis pipeline failed. Exception type: %s",
+            type(error).__name__
+        )
+        traceback.print_tb(error.__traceback__)
+
         raise HTTPException(
             status_code=502,
             detail="Analysis or verification failed. Please retry."

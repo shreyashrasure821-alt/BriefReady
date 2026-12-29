@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate as useRouterNavigate } from "react-router-dom";
 import {
   Activity, ArrowDownRight, ArrowRight, AudioLines, Bell, BookOpenCheck,
   Check, CheckCheck, CheckCircle2, ChevronDown, CircleHelp, ClipboardCheck,
   ClipboardList, Copy, FileCheck2, FileText, Gauge, Info,
-  LayoutDashboard, Menu, Monitor, Moon, Palette, Plus, ScanLine, Settings,
+  LayoutDashboard, Menu, Monitor, Moon, Palette, Pencil, Plus, ScanLine, Settings,
   Save, ShieldCheck, Sparkles, Sun, Trash2, Type, X,
 } from "lucide-react";
 import { checkBackendHealth, analyzeProjectRequest } from "./services/api";
 import { templates } from "./data/templates";
 import { loadBriefs, storeBriefs } from "./services/briefStorage";
 import { buildRefinedBrief } from "./services/refinedBrief";
+import { listBriefs, createBrief, updateBrief, deleteBrief as deleteBriefRequest } from "./services/briefApi";
+import { useAuth } from "./context/AuthContext";
 import {
   getApproximateStorageBytes, loadNotifications, loadPreferences,
   saveNotifications, savePreferences,
@@ -19,7 +22,7 @@ const WORKSPACE_KEY = "briefready.currentWorkspace";
 const BRIEFS_KEY = "briefready.savedBriefs";
 const NOTIFICATIONS_KEY = "briefready.notifications";
 const APP_VERSION = "1.0.0";
-const emptyWorkspace = () => ({ request: "", analysis: null, answers: {}, refined: "", briefId: null });
+const emptyWorkspace = () => ({ request: "", analysis: null, answers: {}, refined: "", briefId: null, title: "", notes: "", checklist: [] });
 const examples = [
   "Build a modern e-commerce website for my clothing brand.",
   "Create a portfolio website for a freelance photographer.",
@@ -53,7 +56,10 @@ function readWorkspace() {
         ? Object.fromEntries(Object.entries(saved.answers).filter(([, answer]) => typeof answer === "string"))
         : {},
       refined: typeof saved.refined === "string" ? saved.refined : "",
-      briefId: typeof saved.briefId === "string" ? saved.briefId : null,
+      briefId: typeof saved.briefId === "string" || typeof saved.briefId === "number" ? saved.briefId : null,
+      title: typeof saved.title === "string" ? saved.title : "",
+      notes: typeof saved.notes === "string" ? saved.notes : "",
+      checklist: Array.isArray(saved.checklist) ? saved.checklist : [],
     };
   } catch { return emptyWorkspace(); }
 }
@@ -97,6 +103,8 @@ const navItems = [
 ];
 
 function WorkspaceApp() {
+  const { user, logout, updateProfile, changePassword, deleteAccount } = useAuth();
+  const routerNavigate = useRouterNavigate();
   const [workspace, setWorkspace] = useState(readWorkspace);
   const { request, analysis, answers, refined, briefId } = workspace;
   const [preferences, setPreferences] = useState(loadPreferences);
@@ -108,6 +116,8 @@ function WorkspaceApp() {
   const [error, setError] = useState("");
   const [backendStatus, setBackendStatus] = useState("checking");
   const [briefs, setBriefs] = useState(loadBriefs);
+  const [briefsLoading, setBriefsLoading] = useState(true);
+  const legacyImportStarted = useRef(false);
   const [notifications, setNotifications] = useState(loadNotifications);
   const [savedNotice, setSavedNotice] = useState("");
   const [toast, setToast] = useState(null);
@@ -147,6 +157,38 @@ function WorkspaceApp() {
   useEffect(() => { savePreferences(preferences); }, [preferences]);
   useEffect(() => { saveNotifications(notifications); }, [notifications]);
   useEffect(() => {
+    let active = true;
+    listBriefs()
+      .then((items) => { if (active) setBriefs(items.map((item) => ({ ...item, updatedAt: item.updated_at }))); })
+      .catch((loadError) => { if (active) setError(loadError.message || "Saved briefs could not be loaded."); })
+      .finally(() => { if (active) setBriefsLoading(false); });
+    return () => { active = false; };
+  }, []);
+  useEffect(() => {
+    if (briefsLoading || legacyImportStarted.current) return;
+    legacyImportStarted.current = true;
+    if (briefs.length || !loadBriefs().length) return;
+    const legacy = loadBriefs();
+    (async () => {
+      try {
+        const imported = [];
+        for (const brief of legacy) {
+          imported.push(await createBrief({
+            title: brief.title || "Imported brief",
+            request: brief.request || "",
+            analysis: brief.analysis || null,
+            answers: brief.answers || {},
+            refined: brief.refined || "",
+          }));
+        }
+        setBriefs(imported.map((item) => ({ ...item, updatedAt: item.updated_at })));
+        showToast("Local briefs added to your private workspace");
+      } catch (importError) {
+        setError(importError.message || "Local briefs could not be migrated to your account.");
+      }
+    })();
+  }, [briefs, briefsLoading]);
+  useEffect(() => {
     if (!toast) return undefined;
     const timer = setTimeout(() => setToast(null), 3200);
     return () => clearTimeout(timer);
@@ -184,6 +226,24 @@ function WorkspaceApp() {
       storeBriefs(next);
     }
   }, [workspace, preferences.autoSaveAnswers]);
+  useEffect(() => {
+    if (typeof workspace.briefId !== "number") return undefined;
+    const timer = setTimeout(() => {
+      const words = workspace.request.trim().split(/\s+/).filter(Boolean);
+      updateBrief(workspace.briefId, {
+        title: workspace.title || words.slice(0, 8).join(" ") || "Untitled brief",
+        request: workspace.request,
+        analysis: workspace.analysis,
+        answers: workspace.answers,
+        refined: workspace.refined,
+        notes: workspace.notes,
+        checklist: workspace.checklist,
+      }).then((item) => {
+        setBriefs((current) => current.map((brief) => brief.id === item.id ? { ...item, updatedAt: item.updated_at } : brief));
+      }).catch((syncError) => setError(syncError.message || "Changes could not be synced."));
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [workspace]);
 
   useEffect(() => {
     let mounted = true;
@@ -237,12 +297,11 @@ function WorkspaceApp() {
     setNotifications((current) => [notification, ...current].slice(0, 100));
   };
   const navigate = (next) => {
-    if (next === "My Briefs") setBriefs(loadBriefs());
-    setPage(next);
-    setSidebarOpen(false);
-    setActiveMenu(null);
-    setError("");
-  };
+  setPage(next);
+  setSidebarOpen(false);
+  setActiveMenu(null);
+  setError("");
+};
   const toggleNavigation = () => {
     if (window.matchMedia?.("(max-width: 1023px)").matches) setSidebarOpen((open) => !open);
     else setSidebarCollapsed((collapsed) => !collapsed);
@@ -277,33 +336,38 @@ function WorkspaceApp() {
       setLoading(false);
     }
   };
-  const saveBrief = () => {
+  const saveBrief = async () => {
     if (!request.trim()) {
       setError("Add a project request before saving this brief.");
       return;
     }
     const words = request.trim().split(/\s+/);
-    const id = briefId || (globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`);
-    const entry = {
-      id,
-      title: words.slice(0, 8).join(" ") + (words.length > 8 ? "…" : ""),
+    const payload = {
+      title: workspace.title || words.slice(0, 8).join(" ") + (words.length > 8 ? "…" : ""),
       request,
       analysis,
       answers,
       refined,
-      updatedAt: new Date().toISOString(),
+      notes: workspace.notes,
+      checklist: workspace.checklist,
     };
-    const next = [entry, ...briefs.filter((item) => item.id !== id)];
-    if (!storeBriefs(next)) {
-      setError("Browser storage is unavailable or full. The brief could not be saved.");
-      return;
+    try {
+      const entry = typeof briefId === "number"
+        ? await updateBrief(briefId, payload)
+        : await createBrief(payload);
+      const normalized = { ...entry, updatedAt: entry.updated_at };
+      const next = [normalized, ...briefs.filter((item) => item.id !== entry.id)];
+      if (!storeBriefs(next)) setSavedNotice("Saved to your account; local backup unavailable");
+      setBriefs(next);
+      updateWorkspace({ briefId: entry.id });
+      setSavedNotice("Brief saved to your private workspace");
+      setError("");
+      pushNotification("saved", "Brief saved", entry.title, "My Briefs");
+      showToast("Brief saved to your account");
+    } catch (saveError) {
+      setError(saveError.message || "Brief could not be saved to your account.");
+      showToast("Brief could not be saved", "error");
     }
-    setBriefs(next);
-    updateWorkspace({ briefId: id });
-    setSavedNotice("Brief saved to this device");
-    setError("");
-    pushNotification("saved", "Brief saved", entry.title, "My Briefs");
-    showToast("Brief saved to this device");
   };
   const openBrief = (brief) => {
     setWorkspace({ ...emptyWorkspace(), ...brief, analysis: normalizeAnalysis(brief.analysis) });
@@ -311,14 +375,29 @@ function WorkspaceApp() {
     setSavedNotice("");
     navigate("Dashboard");
   };
-  const deleteBrief = (id) => {
+  const deleteBrief = async (id) => {
     if (preferences.confirmDelete && !window.confirm("Delete this saved brief? This cannot be undone.")) return;
-    const next = briefs.filter((item) => item.id !== id);
-    if (!storeBriefs(next)) {
-      setError("Browser storage is unavailable or full. The saved brief could not be deleted.");
-      return;
+    try {
+      await deleteBriefRequest(id);
+      const next = briefs.filter((item) => item.id !== id);
+      storeBriefs(next);
+      setBriefs(next);
+      if (workspace.briefId === id) updateWorkspace({ briefId: null });
+      showToast("Brief deleted");
+    } catch (deleteError) {
+      setError(deleteError.message || "The brief could not be deleted.");
     }
-    setBriefs(next);
+  };
+  const renameBrief = async (brief, title) => {
+    const value = title.trim();
+    if (!value || value === brief.title) return;
+    try {
+      const item = await updateBrief(brief.id, { title: value });
+      setBriefs((current) => current.map((saved) => saved.id === item.id ? { ...item, updatedAt: item.updated_at } : saved));
+      if (workspace.briefId === brief.id) updateWorkspace({ title: value });
+    } catch (renameError) {
+      setError(renameError.message || "The brief could not be renamed.");
+    }
   };
   const useTemplate = (template) => {
     setWorkspace({ ...emptyWorkspace(), request: template.description });
@@ -383,6 +462,10 @@ function WorkspaceApp() {
       showToast("Workspace data could not be cleared", "error");
     }
   };
+  const signOut = async () => {
+    try { await logout(); }
+    finally { routerNavigate("/login", { replace: true }); }
+  };
 
   return (
     <div className="app-shell min-h-screen text-slate-100">
@@ -421,8 +504,8 @@ function WorkspaceApp() {
           <p className="mt-1 text-[10px] text-slate-500">{backendStatus === "connected" ? "Secure API connection" : backendStatus === "checking" ? "Checking service health" : "Check backend connection"}</p>
         </div>
         <button className="workspace-identity flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left" onClick={() => setActiveMenu((current) => current === "profile" ? null : "profile")}>
-          <div className="avatar-orbit grid h-9 w-9 place-items-center rounded-full text-xs font-semibold">S</div>
-          <div className="workspace-copy min-w-0 flex-1"><p className="text-xs font-medium text-slate-200">Solo Workspace</p><p className="mt-0.5 text-[10px] text-slate-500">Local · Private</p></div>
+          <div className="avatar-orbit grid h-9 w-9 place-items-center rounded-full text-xs font-semibold">{user?.full_name?.slice(0, 1)?.toUpperCase() || "U"}</div>
+          <div className="workspace-copy min-w-0 flex-1"><p className="truncate text-xs font-medium text-slate-200">{user?.full_name || "Your workspace"}</p><p className="mt-0.5 text-[10px] text-slate-500">{user?.email || "Private account"}</p></div>
           <ChevronDown size={14} className="text-slate-600" />
         </button>
         <p className="sidebar-tagline mt-4 px-2 text-[9px] uppercase tracking-[.16em] text-slate-600">Turn vague ideas into clear briefs.</p>
@@ -442,7 +525,7 @@ function WorkspaceApp() {
               {activeMenu === "notifications" && <NotificationCenter notifications={notifications} unreadCount={unreadCount} onRead={markNotificationRead} onReadAll={markAllNotificationsRead} onClear={clearNotifications} onOpen={openNotification} onClose={() => setActiveMenu(null)} />}
             </div>
             <div className="topbar-menu-anchor"><button aria-label="Open workspace menu" aria-expanded={activeMenu === "profile"} className="topbar-avatar" onClick={() => setActiveMenu((current) => current === "profile" ? null : "profile")}>S<ChevronDown size={12} /></button>
-              {activeMenu === "profile" && <ProfileMenu briefCount={briefs.length} notificationCount={notifications.length} onSettings={() => navigate("Settings")} />}
+              {activeMenu === "profile" && <ProfileMenu user={user} briefCount={briefs.length} notificationCount={notifications.length} onSettings={() => navigate("Settings")} onLogout={signOut} />}
             </div>
           </div>
         </header>
@@ -456,9 +539,9 @@ function WorkspaceApp() {
             onAnalyze={analyze} onSave={saveBrief} onCopy={copyText} onAnswer={setAnswer}
             onGenerate={generateRefined}
           />}
-          {page === "My Briefs" && <BriefsPage briefs={briefs} error={error} onOpen={openBrief} onDelete={deleteBrief} />}
+          {page === "My Briefs" && <BriefsPage briefs={briefs} loading={briefsLoading} error={error} onOpen={openBrief} onDelete={deleteBrief} onRename={renameBrief} />}
           {page === "Templates" && <TemplatesPage onUse={useTemplate} />}
-          {page === "Settings" && <SettingsPage preferences={preferences} updatePreferences={updatePreferences} briefCount={briefs.length} notificationCount={notifications.length} onClearData={clearWorkspaceData} systemReducedMotion={systemReducedMotion} />}
+          {page === "Settings" && <SettingsPage preferences={preferences} updatePreferences={updatePreferences} briefCount={briefs.length} notificationCount={notifications.length} onClearData={clearWorkspaceData} systemReducedMotion={systemReducedMotion} user={user} onUpdateProfile={updateProfile} onChangePassword={changePassword} onDeleteAccount={deleteAccount} onLogout={signOut} />}
           <footer className="app-footer mt-16 flex flex-wrap items-center justify-between gap-3 border-t pt-5">
             <span>BRIEFREADY <span className="text-slate-600">/</span> Turn vague ideas into clear briefs.</span>
             <span>DESIGNED FOR BETTER DECISIONS <span className="ml-2 text-emerald-400">●</span></span>
@@ -505,13 +588,14 @@ function NotificationIcon({ kind }) {
   return <CircleHelp size={14} />;
 }
 
-function ProfileMenu({ briefCount, notificationCount, onSettings }) {
+function ProfileMenu({ user, briefCount, notificationCount, onSettings, onLogout }) {
   const storageBytes = getApproximateStorageBytes();
   const storageLabel = storageBytes === null ? "Unavailable" : storageBytes < 1024 ? `${storageBytes} B` : `${(storageBytes / 1024).toFixed(1)} KB`;
   return <section className="profile-popover" aria-label="Workspace menu">
-    <div className="profile-menu-title"><span className="avatar-orbit">S</span><div><b>Solo Workspace</b><small>Local · Private</small></div></div>
-    <div className="profile-facts"><div><span>Saved briefs</span><b>{briefCount}</b></div><div><span>Local activity</span><b>{notificationCount} notifications</b></div><div><span>Approx. storage</span><b>{storageLabel}</b></div></div>
+    <div className="profile-menu-title"><span className="avatar-orbit">{user?.full_name?.slice(0, 1)?.toUpperCase() || "U"}</span><div><b>{user?.full_name || "Your account"}</b><small>{user?.email}</small></div></div>
+    <div className="profile-facts"><div><span>Saved briefs</span><b>{briefCount}</b></div><div><span>Local activity</span><b>{notificationCount} notifications</b></div><div><span>Approx. local backup</span><b>{storageLabel}</b></div></div>
     <button className="profile-settings" onClick={onSettings}><Settings size={14} /> Preferences <ArrowRight size={13} /></button>
+    <button className="profile-settings mt-2" onClick={onLogout}><span>Sign out</span><ArrowRight size={13} /></button>
     <div className="profile-about"><Info size={13} /><span>BriefReady <b>v{APP_VERSION}</b><small>Turn vague ideas into clear briefs.</small></span></div>
   </section>;
 }
@@ -588,7 +672,13 @@ function AnalysisWorkspace({ analysis, questions, answers, resolved, refined, au
       <ResultPanel title="Deliverables checklist" eyebrow="PROJECT OUTPUTS" code="D / DELIVERABLE" tone="deliverable" icon={ClipboardCheck} items={deliverables} />
     </div>
 
-    <ValidationStrip validation={validation} mapped={mapped} total={total} coverage={coverage} />
+    <ValidationStrip
+      validation={validation}
+      completeness={analysis.completeness}
+      mapped={mapped}
+      total={total}
+      coverage={coverage}
+    />
 
     {!!questions.length && <ClarificationWorkspace questions={questions} answers={answers} resolved={resolved} autoSaveAnswers={autoSaveAnswers} onAnswer={onAnswer} onGenerate={onGenerate} onSave={onSave} refined={refined} onCopy={onCopy} />}
   </div>;
@@ -617,24 +707,156 @@ function ResultPanel({ title, eyebrow, code, tone, icon: Icon, items }) {
     <div className="result-panel-head"><span className="result-icon"><Icon size={17} strokeWidth={1.7} /></span><div className="min-w-0 flex-1"><span className="eyebrow">{eyebrow}</span><h3>{title}</h3></div><span className="result-count">{String(items.length).padStart(2, "0")}</span></div>
     <div className="result-panel-body">{items.length ? items.map((item, index) => {
       const description = typeof item === "string" ? item : item.description || item.topic || "Requirement details unavailable";
-      return <article className="result-item" key={`${tone}-${index}`}><span className="result-item-index">{String(index + 1).padStart(2, "0")}</span><div className="min-w-0 flex-1"><p>{description}</p>{item && typeof item === "object" && item.source_quote && <blockquote><span>CLIENT EVIDENCE</span>“{item.source_quote}”</blockquote>}{item && typeof item === "object" && item.ambiguity && <p className="item-detail">{item.ambiguity}</p>}{item && typeof item === "object" && item.reason && <p className="item-detail">{item.reason}</p>}{item && typeof item === "object" && item.clarification_question && <p className="item-question"><CircleHelp size={13} /> {item.clarification_question}</p>}</div></article>;
+      return <article className="result-item" key={`${tone}-${index}`}><span className="result-item-index">{String(index + 1).padStart(2, "0")}</span><div className="min-w-0 flex-1"><p>{description}</p>{item && typeof item === "object" && item.source_quote && <blockquote><span>CLIENT EVIDENCE</span>“{item.source_quote}”</blockquote>}{item && typeof item === "object" && item.evidence_status && <span className={`evidence-status evidence-${item.evidence_status}`}>{item.evidence_status.replaceAll("_", " ")}</span>}{item && typeof item === "object" && item.validation_explanation && <p className="item-detail">{item.validation_explanation}</p>}{item && typeof item === "object" && item.ambiguity && <p className="item-detail">{item.ambiguity}</p>}{item && typeof item === "object" && item.reason && <p className="item-detail">{item.reason}</p>}{item && typeof item === "object" && item.priority && <span className={`priority-chip priority-${item.priority}`}>{item.priority} priority</span>}{item && typeof item === "object" && item.clarification_question && <p className="item-question"><CircleHelp size={13} /> {item.clarification_question}</p>}</div></article>;
     }) : <div className="result-empty"><span><Check size={15} /></span><p>No items identified in this category.</p></div>}</div>
     <div className="result-panel-foot"><span>{code}</span><span>{items.length} {items.length === 1 ? "item" : "items"}</span></div>
   </section>;
 }
 
-function ValidationStrip({ validation, mapped, total, coverage }) {
+
+function ValidationStrip({ validation, completeness, mapped, total, coverage }) {
+  const [showCoverage, setShowCoverage] = useState(false);
+
+  const details = completeness?.coverage_details ?? [];
+  const partial = completeness?.partially_mapped_requirements ?? 0;
+  const unmapped = completeness?.unmapped_requirements?.length ?? 0;
+
   const stats = [
     { label: "Evidence validated", value: validation.confirmed_validated ?? 0, icon: FileCheck2 },
     { label: "Ambiguities found", value: validation.unclear_validated ?? 0, icon: CircleHelp },
     { label: "Items rejected", value: validation.semantic_rejected ?? 0, icon: ShieldCheck },
+    { label: "Contradictions", value: validation.contradictions?.length ?? 0, icon: CircleHelp },
   ];
-  return <section className="validation-strip mt-6">
-    <div className="validation-heading"><div><span className="eyebrow">Verification / Integrity</span><h3>Evidence validation</h3></div><span className="validation-seal"><ShieldCheck size={14} /> SEMANTIC AUDIT</span></div>
-    <div className="validation-stats">{stats.map(({ label, value, icon: Icon }) => <div className="validation-stat" key={label}><Icon size={15} /><span>{label}</span><b><CountUp value={value} /></b></div>)}</div>
-    <div className="validation-coverage"><span>Confirmed requirements mapped to deliverables</span><div><div className="validation-track"><span style={{ width: `${coverage}%` }} /></div><b>{mapped}/{total}</b></div></div>
-  </section>;
+
+  return (
+    <>
+      <section className="validation-strip mt-6">
+        <div className="validation-heading">
+          <div>
+            <span className="eyebrow">Verification / Integrity</span>
+            <h3>Evidence validation</h3>
+          </div>
+          <span className="validation-seal"><ShieldCheck size={14} /> SEMANTIC AUDIT</span>
+        </div>
+
+        <div className="validation-stats">
+          {stats.map(({ label, value, icon: Icon }) => (
+            <div className="validation-stat" key={label}>
+              <Icon size={15} />
+              <span>{label}</span>
+              <b><CountUp value={value} /></b>
+            </div>
+          ))}
+        </div>
+
+        {!!validation.contradictions?.length && (
+          <div className="contradiction-list" role="status">
+            <b>Conflicting requirements need a decision</b>
+            {validation.contradictions.map((item, index) => (
+              <p key={index}>{item.reason}</p>
+            ))}
+          </div>
+        )}
+
+        <div className="validation-coverage">
+          <span>Confirmed requirements mapped to deliverables</span>
+          <div>
+            <div className="validation-track">
+              <span style={{ width: `${coverage}%` }} />
+            </div>
+            <b>{mapped}/{total}</b>
+          </div>
+          <div className="coverage-summary">
+            <span>Complete: {mapped}</span>
+            <span>Partial: {partial}</span>
+            <span>Unmapped: {unmapped}</span>
+          </div>
+        </div>
+      </section>
+
+      {!!details.length && (
+        <section className="coverage-details glass-surface mt-4">
+          <button
+            type="button"
+            className="coverage-toggle"
+            aria-expanded={showCoverage}
+            onClick={() => setShowCoverage(value => !value)}
+          >
+            <span>
+              <span className="eyebrow">Requirement-level audit</span>
+              <strong>Coverage breakdown ({details.length})</strong>
+            </span>
+            <span>{showCoverage ? "Hide details −" : "View details +"}</span>
+          </button>
+
+          {showCoverage && (
+            <div className="coverage-detail-list">
+              {details.map((item, index) => (
+                <article className="coverage-detail-item" key={`${index}-${item.requirement}`}>
+                  <div className="coverage-detail-heading">
+                    <span>REQUIREMENT {String(index + 1).padStart(2, "0")}</span>
+                    <span className={`coverage-status status-${item.status}`}>
+                      {item.status}
+                    </span>
+                  </div>
+
+                  <h4>{item.requirement}</h4>
+
+                  {item.source_quote && (
+                    <blockquote>
+                      <span>CLIENT EVIDENCE</span>
+                      “{item.source_quote}”
+                    </blockquote>
+                  )}
+
+                  {!!item.covered_components?.length && (
+                    <div className="coverage-component">
+                      <b>Covered components</b>
+                      <ul>
+                        {item.covered_components.map((component, i) => (
+                          <li key={i}>{component}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {!!item.missing_components?.length && (
+                    <div className="coverage-component">
+                      <b>Missing components</b>
+                      <ul>
+                        {item.missing_components.map((component, i) => (
+                          <li key={i}>{component}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {!!item.matched_deliverables?.length && (
+                    <div className="coverage-component">
+                      <b>Matched deliverables</b>
+                      <ul>
+                        {item.matched_deliverables.map((deliverable, i) => (
+                          <li key={i}>
+                            {typeof deliverable === "string"
+                              ? deliverable
+                              : deliverable.description || JSON.stringify(deliverable)}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {item.reason && <p className="coverage-reason">{item.reason}</p>}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  );
 }
+
 
 function CountUp({ value }) {
   const target = Number.isFinite(Number(value)) ? Number(value) : 0;
@@ -721,13 +943,21 @@ function PageIntro({ code, eyebrow, title, description, aside }) {
   return <div className="page-intro"><div><div className="mb-3 flex items-center gap-2.5"><span className="section-index">{code}</span><span className="eyebrow">{eyebrow}</span></div><h1>{title}</h1><p>{description}</p></div>{aside}</div>;
 }
 
-function BriefsPage({ briefs, error, onOpen, onDelete }) {
+function BriefsPage({ briefs, loading, error, onOpen, onDelete, onRename }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState("all");
+  const visible = briefs.filter((brief) => {
+    const matches = `${brief.title || ""} ${brief.request || ""}`.toLowerCase().includes(query.toLowerCase());
+    const statusMatches = filter === "all" || (filter === "analyzed" ? Boolean(brief.analysis) : !brief.analysis);
+    return matches && statusMatches;
+  });
   return <section className="secondary-page">
     <PageIntro code="02" eyebrow="Archive / Local" title="Your brief library." description="Private working documents, kept on this device and ready when you are." aside={<span className="archive-count"><FileText size={16} /> {String(briefs.length).padStart(2, "0")} SAVED</span>} />
     {error && <Notice error={error} />}
-    {briefs.length ? <div className="brief-library">{briefs.map((brief, index) => <article className="brief-row" key={brief.id} style={{ "--row-index": index }}>
-      <span className="brief-row-number">{String(index + 1).padStart(2, "0")}</span><div className="brief-row-main"><div className="brief-row-tags"><span>{brief.analysis ? "ANALYSED" : "DRAFT"}</span><i />{brief.updatedAt ? new Date(brief.updatedAt).toLocaleDateString() : "DATE UNAVAILABLE"}</div><h2>{brief.title || "Untitled brief"}</h2><p>{brief.request || "No source request"}</p><div className="brief-row-stats"><span><ShieldCheck size={13} /> {(brief.analysis?.confirmed_requirements || []).length} confirmed</span><span><CircleHelp size={13} /> {(brief.analysis?.unclear_requirements || []).length + (brief.analysis?.missing_information || []).length} open questions</span><span><CheckCircle2 size={13} /> {Object.values(brief.answers || {}).filter(isResolved).length} resolved</span></div></div><div className="brief-row-actions"><button className="brief-open" onClick={() => onOpen(brief)}>Open brief <ArrowRight size={15} /></button><button aria-label={`Delete ${brief.title || "saved brief"}`} className="brief-delete" onClick={() => onDelete(brief.id)}><Trash2 size={15} /></button></div>
-    </article>)}</div> : <EmptyLibrary />}
+    <div className="brief-library-tools"><label className="brief-search"><span className="sr-only">Search saved briefs</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search briefs…" /></label><select aria-label="Filter saved briefs" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All briefs</option><option value="analyzed">Analyzed</option><option value="draft">Drafts</option></select></div>
+    {loading ? <div className="empty-library"><p>Loading your private briefs…</p></div> : visible.length ? <div className="brief-library">{visible.map((brief, index) => <article className="brief-row" key={brief.id} style={{ "--row-index": index }}>
+      <span className="brief-row-number">{String(index + 1).padStart(2, "0")}</span><div className="brief-row-main"><div className="brief-row-tags"><span>{brief.analysis ? "ANALYSED" : "DRAFT"}</span><i />Updated {brief.updatedAt ? new Date(brief.updatedAt).toLocaleString() : "DATE UNAVAILABLE"} · Created {brief.created_at ? new Date(brief.created_at).toLocaleDateString() : "—"}</div><h2>{brief.title || "Untitled brief"}</h2><p>{brief.request || "No source request"}</p><div className="brief-row-stats"><span><ShieldCheck size={13} /> {(brief.analysis?.confirmed_requirements || []).length} confirmed</span><span><CircleHelp size={13} /> {(brief.analysis?.unclear_requirements || []).length + (brief.analysis?.missing_information || []).length} open questions</span><span><CheckCircle2 size={13} /> {Object.values(brief.answers || {}).filter(isResolved).length} resolved</span></div></div><div className="brief-row-actions"><button className="brief-open" onClick={() => onOpen(brief)}>Open brief <ArrowRight size={15} /></button><button aria-label={`Rename ${brief.title || "saved brief"}`} className="brief-delete" onClick={() => { const value = window.prompt("Rename brief", brief.title || "Untitled brief"); if (value !== null) onRename(brief, value); }}><Pencil size={15} /></button><button aria-label={`Delete ${brief.title || "saved brief"}`} className="brief-delete" onClick={() => onDelete(brief.id)}><Trash2 size={15} /></button></div>
+    </article>)}</div> : briefs.length ? <div className="empty-library"><h2>No matching briefs.</h2><p>Try another search or filter.</p></div> : <EmptyLibrary />}
   </section>;
 }
 

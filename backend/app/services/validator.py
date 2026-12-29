@@ -9,12 +9,23 @@ def normalize_text(text: str) -> str:
     return " ".join(text.split())
 
 
+def is_exact_source_quote(source: str, quote: str) -> bool:
+    if not quote or not isinstance(quote, str):
+        return False
+    start = source.find(quote)
+    if start < 0:
+        return False
+    before = source[:start].rstrip()
+    after = source[start + len(quote):].lstrip()
+    starts_context = not before or before[-1] in ".!?;:\n•-"
+    ends_context = not after or after[0] in ".!?;:\n•"
+    return starts_context and ends_context
+
+
 def validate_source_quotes(
     original_request: str,
     analysis: dict[str, Any]
 ) -> dict[str, Any]:
-
-    normalized_source = normalize_text(original_request)
 
     validated_confirmed = []
     rejected_confirmed = []
@@ -25,17 +36,25 @@ def validate_source_quotes(
     for item in analysis.get("confirmed_requirements", []):
         quote = item.get("source_quote", "")
 
-        if quote and normalize_text(quote) in normalized_source:
+        if is_exact_source_quote(original_request, quote):
+            item["evidence_status"] = "source_quote_verified"
+            item["validation_explanation"] = "The quoted text matches the original request exactly."
             validated_confirmed.append(item)
         else:
+            item["evidence_status"] = "unverified"
+            item["validation_explanation"] = "The quotation is missing or does not match the original request exactly."
             rejected_confirmed.append(item)
 
     for item in analysis.get("unclear_requirements", []):
         quote = item.get("source_quote", "")
 
-        if quote and normalize_text(quote) in normalized_source:
+        if is_exact_source_quote(original_request, quote):
+            item["evidence_status"] = "source_quote_verified"
+            item["validation_explanation"] = "The quoted text matches the original request exactly."
             validated_unclear.append(item)
         else:
+            item["evidence_status"] = "unverified"
+            item["validation_explanation"] = "The quotation is missing or does not match the original request exactly."
             rejected_unclear.append(item)
 
     analysis["confirmed_requirements"] = validated_confirmed

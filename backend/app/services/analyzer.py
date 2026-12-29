@@ -27,6 +27,13 @@ Do not invent client commitments.
 
 STRICT RULES:
 
+SOURCE QUOTATIONS:
+1. Copy an exact complete sentence or complete source clause, including its
+   original spelling, punctuation, capitalization and wording.
+2. Do not paraphrase a source quotation or quote only an isolated keyword.
+3. Every confirmed or unclear requirement must cite the exact context that
+   supports its description.
+
 CLASSIFICATION QUALITY RULES:
 
 1. A requirement can be confirmed even when it contains
@@ -47,6 +54,10 @@ CLASSIFICATION QUALITY RULES:
    aspects of the original statement.
 
 5. PRIORITY ASSIGNMENT:
+
+   CRITICAL:
+   A decision blocks safe or meaningful progress, changes the core
+   architecture, or creates substantial cost, legal, security, or scope risk.
 
    HIGH:
    Decisions that block core implementation or significantly
@@ -109,7 +120,7 @@ Use this exact JSON structure:
     {
       "description": "string",
       "source_quote": "string",
-      "priority": "high"
+      "priority": "critical"
     }
   ],
   "unclear_requirements": [

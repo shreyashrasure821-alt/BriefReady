@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.db.session import Base, get_db
-from app.db.models import User, EmailVerificationToken
+from app.db.models import Brief, User, EmailVerificationToken, RefreshSession
 from app.routes import auth as auth_module
 from app.services import email_service
 from app.core.verification import hash_verification_token
@@ -68,6 +68,8 @@ def signup_payload():
         "phone_number": None,
         "terms_accepted": True,
         "terms_version": "1.0",
+        "privacy_accepted": True,
+        "privacy_version": "1.0",
     }
 
 
@@ -102,13 +104,14 @@ def test_successful_signup(client):
         db.close()
 
 
-def test_duplicate_email_rejected(client):
+def test_duplicate_email_response_does_not_reveal_account_status(client):
     api, _ = client
     register(api)
 
     response = api.post("/auth/signup", json=signup_payload())
 
-    assert response.status_code == 409
+    assert response.status_code == 201
+    assert "If this address" in response.json()["message"]
 
 
 def test_unverified_login_rejected(client):
@@ -159,6 +162,26 @@ def test_successful_verification_and_login(client):
 
     assert login.status_code == 200
     assert login.json()["access_token"]
+    cookie = api.cookies.get("briefready_refresh")
+    assert cookie
+    assert api.post("/auth/refresh").status_code == 200
+    assert api.post("/auth/logout").status_code == 204
+    assert api.post("/auth/refresh").status_code == 401
+
+
+def test_remember_me_uses_persistent_httponly_cookie(client):
+    api, tokens = client
+    register(api)
+    verify(api, tokens[0])
+    response = api.post("/auth/login", json={
+        "email": "test@example.com",
+        "password": "SecurePass123",
+        "remember_me": True,
+    })
+    assert response.status_code == 200
+    cookie = next(item for item in response.headers.get_list("set-cookie") if item.startswith("briefready_refresh="))
+    assert "httponly" in cookie.lower()
+    assert "max-age=" in cookie.lower()
 
 
 def test_verification_token_cannot_be_reused(client):
@@ -235,6 +258,65 @@ def test_invalid_access_token_rejected(client):
 
     assert response.status_code == 401
 
+
+def test_password_reset_revokes_refresh_sessions(client, monkeypatch):
+    api, tokens = client
+    reset_tokens = []
+    monkeypatch.setattr(auth_module, "send_password_reset_email", lambda _email, token: reset_tokens.append(token) or True)
+    register(api)
+    verify(api, tokens[0])
+    login = api.post("/auth/login", json={"email": "test@example.com", "password": "SecurePass123"})
+    assert login.status_code == 200
+
+    unknown = api.post("/auth/forgot-password", json={"email": "unknown@example.com"})
+    known = api.post("/auth/forgot-password", json={"email": "test@example.com"})
+    assert unknown.status_code == known.status_code == 200
+    assert unknown.json() == known.json()
+    assert len(reset_tokens) == 1
+
+    reset = api.post("/auth/reset-password", json={
+        "token": reset_tokens[0],
+        "password": "NewSecurePass456",
+        "confirm_password": "NewSecurePass456",
+    })
+    assert reset.status_code == 200
+    db = TestingSessionLocal()
+    try:
+        assert db.query(RefreshSession).filter(RefreshSession.revoked_at.is_(None)).count() == 0
+    finally:
+        db.close()
+    assert api.post("/auth/login", json={"email": "test@example.com", "password": "NewSecurePass456"}).status_code == 200
+
+
+def test_brief_crud_is_scoped_to_authenticated_owner(client):
+    api, tokens = client
+    register(api)
+    verify(api, tokens[0])
+    first = api.post("/auth/login", json={"email": "test@example.com", "password": "SecurePass123"}).json()
+    first_headers = {"Authorization": f"Bearer {first['access_token']}"}
+    created = api.post("/briefs", headers=first_headers, json={
+        "title": "Client portal", "request": "Build a private client portal", "answers": {"q1": "Use email login"}
+    })
+    assert created.status_code == 201
+    brief_id = created.json()["id"]
+    assert api.get(f"/briefs/{brief_id}", headers=first_headers).json()["answers"]["q1"] == "Use email login"
+    edited = api.patch(f"/briefs/{brief_id}", headers=first_headers, json={"notes": "Discuss launch timing"})
+    assert edited.status_code == 200
+    assert edited.json()["request"] == "Build a private client portal"
+    assert edited.json()["notes"] == "Discuss launch timing"
+
+    second_payload = signup_payload() | {"email": "second@example.com"}
+    second_signup = api.post("/auth/signup", json=second_payload)
+    assert second_signup.status_code == 201
+    second_verify = next(token for token in tokens[1:])
+    assert api.get("/auth/verify-email", params={"token": second_verify}).status_code == 200
+    second = api.post("/auth/login", json={"email": "second@example.com", "password": "SecurePass123"}).json()
+    second_headers = {"Authorization": f"Bearer {second['access_token']}"}
+    assert api.get(f"/briefs/{brief_id}", headers=second_headers).status_code == 404
+    assert api.patch(f"/briefs/{brief_id}", headers=second_headers, json={"title": "Stolen"}).status_code == 404
+    assert api.delete(f"/briefs/{brief_id}", headers=second_headers).status_code == 404
+    assert api.delete(f"/briefs/{brief_id}", headers=first_headers).status_code == 204
+
 def test_resend_verification_for_unverified_user(client):
     test_client, sent_tokens = client
     register(test_client)
@@ -309,15 +391,20 @@ def test_verification_email_uses_configured_frontend_origin(monkeypatch):
 
     monkeypatch.setattr(email_service.settings, "SMTP_HOST", "smtp.example.test")
     monkeypatch.setattr(email_service.settings, "SMTP_PORT", 587)
-    monkeypatch.setattr(email_service.settings, "SMTP_USERNAME", "sender@example.test")
+    monkeypatch.setattr(
+        email_service.settings, "SMTP_USERNAME", "sender@example.test"
+    )
     monkeypatch.setattr(email_service.settings, "SMTP_PASSWORD", "test-password")
-    monkeypatch.setattr(email_service.settings, "SMTP_FROM_EMAIL", "sender@example.test")
+    monkeypatch.setattr(
+        email_service.settings, "SMTP_FROM_EMAIL", "sender@example.test"
+    )
     monkeypatch.setattr(email_service.settings, "FRONTEND_URL", frontend_url)
 
     class FakeSMTP:
-        def __init__(self, host, port):
+        def __init__(self, host, port, timeout=15):
             assert host == "smtp.example.test"
             assert port == 587
+            assert timeout == 15
 
         def __enter__(self):
             return self
@@ -325,8 +412,8 @@ def test_verification_email_uses_configured_frontend_origin(monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def starttls(self):
-            pass
+        def starttls(self, context=None):
+            assert context is not None
 
         def login(self, username, password):
             assert username == "sender@example.test"
@@ -338,8 +425,21 @@ def test_verification_email_uses_configured_frontend_origin(monkeypatch):
 
     monkeypatch.setattr(email_service.smtplib, "SMTP", FakeSMTP)
 
-    assert email_service.send_verification_email("user@example.test", token) is True
-    assert f"{frontend_url}/verify-email?token={token}" in sent_messages[0].get_content()
+    assert email_service.send_verification_email(
+        "user@example.test", token
+    ) is True
+
+    assert len(sent_messages) == 1
+
+    message = sent_messages[0]
+    assert message["To"] == "user@example.test"
+    assert message["Subject"] == "Verify your BriefReady account"
+
+    body = message.get_content()
+    assert (
+        f"{frontend_url}/verify-email?token={token}"
+        in body
+    )
 
 
 def test_verification_email_reports_refused_recipient(monkeypatch):
@@ -354,8 +454,8 @@ def test_verification_email_reports_refused_recipient(monkeypatch):
         monkeypatch.setattr(email_service.settings, name, value)
 
     class RefusingSMTP:
-        def __init__(self, *_):
-            pass
+        def __init__(self, *args, **kwargs):
+            assert kwargs.get("timeout") == 15
 
         def __enter__(self):
             return self
@@ -363,17 +463,20 @@ def test_verification_email_reports_refused_recipient(monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def starttls(self):
-            pass
+        def starttls(self, context=None):
+            assert context is not None
 
         def login(self, *_):
             pass
 
         def send_message(self, _message):
-            return {"user@example.test": (550, b"recipient refused")}
+            return {
+                "user@example.test": (550, b"recipient refused")
+            }
 
     monkeypatch.setattr(email_service.smtplib, "SMTP", RefusingSMTP)
 
     assert email_service.send_verification_email(
-        "user@example.test", "test-verification-token"
+        "user@example.test",
+        "test-verification-token",
     ) is False

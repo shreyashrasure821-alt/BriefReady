@@ -7,6 +7,7 @@ from app.core.config import settings
 from app.db.init_db import initialize_database
 from app.routes.analysis import router as analysis_router
 from app.routes.auth import router as auth_router
+from app.routes.briefs import router as briefs_router
 
 
 @asynccontextmanager
@@ -32,6 +33,7 @@ app.add_middleware(
 
 app.include_router(analysis_router)
 app.include_router(auth_router)
+app.include_router(briefs_router)
 
 
 @app.get("/")

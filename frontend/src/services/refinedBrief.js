@@ -96,6 +96,8 @@ function clarificationItems(analysis) {
         id: `unclear-${index}`,
         question: item.clarification_question || item.ambiguity || item.description || "Clarify this requirement",
         context: item.description || item.ambiguity || "",
+        priority: item.priority || "medium",
+        reason: item.ambiguity || item.description || "This detail may affect the project scope.",
       })),
     ...(Array.isArray(analysis?.missing_information) ? analysis.missing_information : [])
       .filter((item) => item && typeof item === "object")
@@ -103,6 +105,8 @@ function clarificationItems(analysis) {
         id: `missing-${index}`,
         question: item.clarification_question || item.topic || "Clarify missing information",
         context: item.topic || item.reason || "",
+        priority: item.priority || "medium",
+        reason: item.reason || item.topic || "This decision has not been specified.",
       })),
   ];
 }
@@ -145,7 +149,7 @@ export function buildRefinedBrief(request, analysis, answers) {
   for (const item of clarificationItems(analysis)) {
     const answer = clean(safeAnswers[item.id]);
     if (!isAnswered(answer)) {
-      pending.push(item.question);
+      pending.push({ ...item, priority: clean(item.priority).toLowerCase() });
       continue;
     }
     if (laterNote(answer)) {
@@ -164,7 +168,12 @@ export function buildRefinedBrief(request, analysis, answers) {
 
   for (const [heading, items] of resolvedByCategory) addSection(heading, items);
   addSection("Implementation Notes", implementationNotes);
-  addSection("Pending Decisions", pending);
+  const priorityRank = { critical: 0, high: 1, medium: 2, low: 3 };
+  pending.sort((left, right) => (priorityRank[left.priority] ?? 2) - (priorityRank[right.priority] ?? 2));
+  addSection("Pending Decisions (Prioritized Clarifications)", pending.map((item) => {
+    const label = item.priority ? `${item.priority[0].toUpperCase()}${item.priority.slice(1)} priority` : "Priority not assigned";
+    return `${label}: ${item.question} Why this matters: ${sentence(item.reason)}`;
+  }));
 
   return [
     "# Project Implementation Prompt",

@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 
 const TERMS_VERSION = "1.0";
+const PRIVACY_VERSION = "1.0";
 
 export default function Signup() {
   const { signup, loading } = useAuth();
@@ -15,6 +16,7 @@ export default function Signup() {
     confirm_password: "",
     phone_number: "",
     terms_accepted: false,
+    privacy_accepted: false,
   });
 
   const [error, setError] = useState("");
@@ -37,8 +39,8 @@ export default function Signup() {
       return;
     }
 
-    if (!form.terms_accepted) {
-      setError("Please accept the Terms of Service and Privacy Policy.");
+    if (!form.terms_accepted || !form.privacy_accepted) {
+      setError("Please accept both the Terms of Service and Privacy Policy.");
       return;
     }
 
@@ -47,6 +49,7 @@ export default function Signup() {
         ...form,
         phone_number: form.phone_number.trim() || null,
         terms_version: TERMS_VERSION,
+        privacy_version: PRIVACY_VERSION,
       });
 
       navigate("/verify-email", {
@@ -150,25 +153,12 @@ export default function Signup() {
           </div>
 
           <label className="flex items-start gap-3 text-sm text-slate-400">
-            <input
-              type="checkbox"
-              name="terms_accepted"
-              checked={form.terms_accepted}
-              onChange={updateField}
-              required
-              className="mt-1 accent-emerald-400"
-            />
-
-            <span>
-              I accept the{" "}
-              <Link to="/terms" className="text-emerald-400 underline">
-                Terms of Service
-              </Link>{" "}
-              and{" "}
-              <Link to="/privacy" className="text-emerald-400 underline">
-                Privacy Policy
-              </Link>.
-            </span>
+            <input type="checkbox" name="terms_accepted" checked={form.terms_accepted} onChange={updateField} required className="mt-1 accent-emerald-400" />
+            <span>I accept the <Link to="/terms" className="text-emerald-400 underline">Terms of Service</Link>.</span>
+          </label>
+          <label className="flex items-start gap-3 text-sm text-slate-400">
+            <input type="checkbox" name="privacy_accepted" checked={form.privacy_accepted} onChange={updateField} required className="mt-1 accent-emerald-400" />
+            <span>I acknowledge the <Link to="/privacy" className="text-emerald-400 underline">Privacy Policy</Link>.</span>
           </label>
 
           {error && (

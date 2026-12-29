@@ -45,7 +45,7 @@ def test_invalid_quote_is_rejected():
     assert result["validation"]["confirmed_rejected"] == 1
 
 
-def test_quote_matching_ignores_case_and_punctuation():
+def test_quote_matching_requires_exact_source_context():
 
     original = "Build an E-commerce website!"
 
@@ -62,7 +62,25 @@ def test_quote_matching_ignores_case_and_punctuation():
 
     result = validate_source_quotes(original, analysis)
 
-    assert result["validation"]["confirmed_validated"] == 1
+    assert result["validation"]["confirmed_validated"] == 0
+    assert result["validation"]["confirmed_rejected"] == 1
+
+
+def test_quote_is_rejected_when_only_a_partial_fragment_matches():
+    original = "The website shall support online payments after account verification."
+    analysis = {
+        "confirmed_requirements": [{
+            "description": "Online payments",
+            "source_quote": "online payments",
+            "priority": "high",
+        }],
+        "unclear_requirements": [],
+    }
+
+    result = validate_source_quotes(original, analysis)
+
+    assert result["validation"]["confirmed_rejected"] == 1
+    assert result["confirmed_requirements"] == []
 
 
 def test_unsupported_deliverable_is_rejected():
