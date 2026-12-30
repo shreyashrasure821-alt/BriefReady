@@ -385,26 +385,24 @@ def test_resend_verification_for_verified_user(client):
 
 
 def test_verification_email_uses_configured_frontend_origin(monkeypatch):
+    import json
+
     frontend_url = "http://localhost:5173"
     token = "test-verification-token"
-    sent_messages = []
+    requests = []
 
-    monkeypatch.setattr(email_service.settings, "SMTP_HOST", "smtp.example.test")
-    monkeypatch.setattr(email_service.settings, "SMTP_PORT", 587)
     monkeypatch.setattr(
-        email_service.settings, "SMTP_USERNAME", "sender@example.test"
+        email_service.settings, "RESEND_API_KEY", "test-resend-key"
     )
-    monkeypatch.setattr(email_service.settings, "SMTP_PASSWORD", "test-password")
     monkeypatch.setattr(
         email_service.settings, "SMTP_FROM_EMAIL", "sender@example.test"
     )
-    monkeypatch.setattr(email_service.settings, "FRONTEND_URL", frontend_url)
+    monkeypatch.setattr(
+        email_service.settings, "FRONTEND_URL", frontend_url
+    )
 
-    class FakeSMTP:
-        def __init__(self, host, port, timeout=15):
-            assert host == "smtp.example.test"
-            assert port == 587
-            assert timeout == 15
+    class FakeResponse:
+        status = 200
 
         def __enter__(self):
             return self
@@ -412,71 +410,61 @@ def test_verification_email_uses_configured_frontend_origin(monkeypatch):
         def __exit__(self, *_):
             return False
 
-        def starttls(self, context=None):
-            assert context is not None
+    def fake_urlopen(request, timeout):
+        requests.append((request, timeout))
+        return FakeResponse()
 
-        def login(self, username, password):
-            assert username == "sender@example.test"
-            assert password == "test-password"
-
-        def send_message(self, message):
-            sent_messages.append(message)
-            return {}
-
-    monkeypatch.setattr(email_service.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(email_service, "urlopen", fake_urlopen)
 
     assert email_service.send_verification_email(
         "user@example.test", token
     ) is True
 
-    assert len(sent_messages) == 1
+    assert len(requests) == 1
 
-    message = sent_messages[0]
-    assert message["To"] == "user@example.test"
-    assert message["Subject"] == "Verify your BriefReady account"
+    request, timeout = requests[0]
+    payload = json.loads(request.data.decode("utf-8"))
 
-    body = message.get_content()
+    assert request.full_url == email_service.RESEND_API_URL
+    assert request.get_header("Authorization") == "Bearer test-resend-key"
+    assert payload["to"] == ["user@example.test"]
+    assert payload["from"] == "sender@example.test"
+    assert payload["subject"] == "Verify your BriefReady account"
     assert (
         f"{frontend_url}/verify-email?token={token}"
-        in body
+        in payload["text"]
+    )
+    assert timeout == email_service.REQUEST_TIMEOUT
+
+
+def test_verification_email_reports_resend_http_error(monkeypatch):
+    from urllib.error import HTTPError
+
+    monkeypatch.setattr(
+        email_service.settings, "RESEND_API_KEY", "test-resend-key"
+    )
+    monkeypatch.setattr(
+        email_service.settings, "SMTP_FROM_EMAIL", "sender@example.test"
+    )
+    monkeypatch.setattr(
+        email_service.settings, "FRONTEND_URL", "http://localhost:5173"
     )
 
+    def fake_urlopen(request, timeout):
+        raise HTTPError(
+            request.full_url,
+            422,
+            "Recipient refused",
+            None,
+            None,
+        )
 
-def test_verification_email_reports_refused_recipient(monkeypatch):
-    for name, value in {
-        "SMTP_HOST": "smtp.example.test",
-        "SMTP_PORT": 587,
-        "SMTP_USERNAME": "sender@example.test",
-        "SMTP_PASSWORD": "test-password",
-        "SMTP_FROM_EMAIL": "sender@example.test",
-        "FRONTEND_URL": "http://localhost:5173",
-    }.items():
-        monkeypatch.setattr(email_service.settings, name, value)
+    monkeypatch.setattr(email_service, "urlopen", fake_urlopen)
 
-    class RefusingSMTP:
-        def __init__(self, *args, **kwargs):
-            assert kwargs.get("timeout") == 15
+    with pytest.raises(HTTPError) as exc_info:
+        email_service.send_verification_email(
+            "user@example.test",
+            "test-verification-token",
+        )
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def starttls(self, context=None):
-            assert context is not None
-
-        def login(self, *_):
-            pass
-
-        def send_message(self, _message):
-            return {
-                "user@example.test": (550, b"recipient refused")
-            }
-
-    monkeypatch.setattr(email_service.smtplib, "SMTP", RefusingSMTP)
-
-    assert email_service.send_verification_email(
-        "user@example.test",
-        "test-verification-token",
-    ) is False
+    assert exc_info.value.code == 422

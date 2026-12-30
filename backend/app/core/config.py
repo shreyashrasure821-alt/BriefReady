@@ -44,6 +44,7 @@ class Settings:
     SMTP_USERNAME: str = os.getenv("SMTP_USERNAME", "")
     SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
     SMTP_FROM_EMAIL: str = os.getenv("SMTP_FROM_EMAIL", "")
+    RESEND_API_KEY: str = os.getenv("RESEND_API_KEY", "")
     FRONTEND_URL: str = os.getenv(
         "FRONTEND_URL",
         "http://localhost:5173"
