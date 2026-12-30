@@ -1,6 +1,7 @@
 
 from datetime import datetime, timedelta, timezone
 import logging
+from urllib.error import HTTPError
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
@@ -116,6 +117,20 @@ def issue_verification_email(
             user.email,
             raw_token,
         )
+
+    except HTTPError as exc:
+        error_body = exc.read().decode("utf-8", errors="replace")
+
+        logger.warning(
+            "Resend API rejected email (status=%s, response=%s)",
+            exc.code,
+            error_body[:1000],
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Email delivery failed. Please retry later.",
+        ) from exc
 
     except Exception as exc:
         logger.warning(
